@@ -367,6 +367,37 @@ def run_pipeline(topic: str, top_k: int, mode: str, years: int,
         except Exception as _bs_err:
             log(f"盲区分析失败(不影响流水线): {_bs_err}", stage="盲区分析")
 
+        # ---- 10. P1-1阶段1: 研究时间轴（2026-11-29）----
+        # 里程碑+LLM自适应分段编年史; 复用引用cache零新检索; 失败不阻塞
+        check_cancel()
+        try:
+            from agents import timeline as _tl
+            log("时间轴: 构建里程碑与编年史（LLM自适应分段）...",
+                stage="时间轴")
+            _tld = _tl.run(topic)
+            log(f"时间轴完成: {len(_tld['milestones'])}个里程碑 / "
+                f"{len(_tld['edges'])}条内部引用边 / "
+                f"{len(_tld['eras'])}个时代段", stage="时间轴")
+        except Exception as _tl_err:
+            log(f"时间轴生成失败(不影响流水线): {_tl_err}", stage="时间轴")
+
+        # ---- 11. P1-1阶段2: 语义关系边（2026-11-29）----
+        # 引用对LLM判定(继承/改进/对比/互补)+矛盾并入; 失败降级仅引用骨架
+        check_cancel()
+        try:
+            from agents import relation_extractor as _rx
+            log("语义边: 对引用对做LLM关系判定...", stage="语义边")
+            _rxd = _rx.run(topic)
+            _s = _rxd["stats"]
+            if _rxd["degraded"]:
+                log("语义边: 判定失败率过高，降级为仅引用骨架", stage="语义边")
+            else:
+                log(f"语义边完成: 判定{_s['judged']}/{_s['pairs']} "
+                    f"(待核验{_s['pending']}) 并入矛盾{_s['conflict_merged']}",
+                    stage="语义边")
+        except Exception as _rx_err:
+            log(f"语义边生成失败(不影响流水线): {_rx_err}", stage="语义边")
+
         return report
     finally:
         # 取消/异常时不再等队列里的提取任务(进行中的会自然跑完);

@@ -667,6 +667,7 @@ iframe { width: 100%; height: 540px; border: 1px solid var(--border); border-rad
         </div>
         <div class="tabs">
           <button data-tab="search" class="on">🔍 检索结果</button>
+          <button data-tab="timeline">🕐 时间轴</button>
           <button data-tab="cards">📄 信息卡片</button>
           <button data-tab="review">✅ 核验明细</button>
           <button data-tab="qa">💬 可信问答</button>
@@ -681,6 +682,7 @@ iframe { width: 100%; height: 540px; border: 1px solid var(--border); border-rad
           <button data-tab="guide">📖 新手指南</button>
         </div>
         <div class="tab-body" id="tab-search"></div>
+        <div class="tab-body hidden" id="tab-timeline"></div>
         <div class="tab-body hidden" id="tab-cards"></div>
         <div class="tab-body hidden" id="tab-review"></div>
         <div class="tab-body hidden" id="tab-qa"></div>
@@ -1466,7 +1468,7 @@ async function showResult(id, t) {
   surveyText = ""; searchSort = 0; EVLOOKUP = {};
 
   renderSearch(); renderCards(); renderReview();
-  renderSurvey(); renderBlind(); renderConflicts(); renderTable(); renderGraph(); renderGuide();
+  renderSurvey(); renderBlind(); renderConflicts(); renderTable(); renderGraph(); renderGuide(); renderTimeline();
 
   // 统计条
   const revRows = Array.isArray(r.review) ? r.review : [];
@@ -2154,23 +2156,398 @@ function renderTable() {
     : '<div class="empty">综述表格未生成</div>';
 }
 function renderGraph() {
-  // 完全复刻Streamlit老页面的引用图谱tab（app.py L1348-1357）:
-  // 标题 + 图例caption + st.components.v1.html(graph_html, height=620)
-  // —— 内联srcdoc渲染pyvis整页HTML，而非iframe src加载
-  if (!CUR.r.report && !CUR.r.papers) {
-    $("#tab-graph").innerHTML = '<div class="empty">引用图谱未生成</div>';
+  // P1-1阶段2升级版: 优先加载语义关系图（原生vis.js语义边+前因/后果遍历）;
+  // 无relations数据（旧任务）时退回原pyvis骨架iframe（阶段1保底形态）。
+  if (!CUR || !CUR.r || (!CUR.r.report && !CUR.r.papers)) {
+    $("#tab-graph").innerHTML =
+      '<div class="empty">请先在左侧任务历史中选择任务并「进入完整结果」，引用图谱随任务结果自动加载</div>';
     return;
   }
-  $("#tab-graph").innerHTML =
-    `<div class="graph-head">引用关系图谱（交互式）</div>
-     <div class="graph-cap">🟢 本次检索论文 | 🔴 内部互引箭头 | ⚪ 外部被引论文 | 🟠 橙色=方法分类(降级模式) | 🟣 紫色=检索关键词</div>
-     <iframe id="graph-frame" class="graph-frame" style="height:620px"></iframe>`;
-  apiText(`/api/tasks/${CUR.tid}/graph`).then(html => {
-    $("#graph-frame").srcdoc = html;
-  }).catch(e => {
-    $("#graph-frame").outerHTML = `<div class="empty">${esc(e.message)}</div>`;
+  api(`/api/tasks/${CUR.tid}/relations`).then(rel => {
+    REL = rel;
+    renderSemanticGraph();
+  }).catch(() => {
+    $("#tab-graph").innerHTML =
+      `<div class="graph-head">引用关系图谱（交互式）</div>
+       <div class="graph-cap">🟢 本次检索论文 | 🔴 内部互引箭头 | ⚪ 外部被引论文 | 🟠 橙色=方法分类(降级模式) | 🟣 紫色=检索关键词</div>
+       <iframe id="graph-frame" class="graph-frame" style="height:620px"></iframe>`;
+    apiText(`/api/tasks/${CUR.tid}/graph`).then(html => {
+      $("#graph-frame").srcdoc = html;
+    }).catch(e => {
+      $("#graph-frame").outerHTML = `<div class="empty">${esc(e.message)}</div>`;
+    });
   });
 }
+
+/* ---- 标签: 引用图谱·语义关系（P1-1阶段2）---- */
+let REL = null;
+const REL_COLORS = {继承:"#5b8def", 改进:"#3fa796", 对比:"#e0a13f",
+                    互补:"#8f6ede", 矛盾:"#d96a6a"};
+function loadVisLib() {
+  // 动态注入本地vis-network（断网可用，无CDN依赖）
+  if (window.vis && window.vis.Network) return Promise.resolve();
+  if (!document.getElementById("vis-css")) {
+    const l = document.createElement("link");
+    l.id = "vis-css"; l.rel = "stylesheet";
+    l.href = "/assets/vis-network.min.css";
+    document.head.appendChild(l);
+  }
+  return new Promise((res, rej) => {
+    if (!document.getElementById("vis-js")) {
+      const s = document.createElement("script");
+      s.id = "vis-js"; s.src = "/assets/vis-network.min.js";
+      s.onload = res; s.onerror = () => rej(new Error("vis库加载失败"));
+      document.head.appendChild(s);
+    } else {
+      const t = setInterval(() => {
+        if (window.vis && window.vis.Network) { clearInterval(t); res(); }
+      }, 100);
+    }
+  });
+}
+function renderSemanticGraph() {
+  const box = $("#tab-graph");
+  loadVisLib().then(() => {
+    if (!REL || !REL.nodes || !REL.nodes.length) {
+      box.innerHTML = '<div class="empty">语义关系数据为空（运行流水线后自动生成）</div>';
+      return;
+    }
+    box.innerHTML = `
+      <div class="graph-head">论文关系图谱 —— 谁站在谁肩膀上，谁在推翻谁<span style="font-size:.75rem;color:var(--slate);font-weight:400;margin-left:8px">横轴=时间（左老右新），纵轴=被引数（对数，越上越高被引）；节点不可拖动，点击查看前因后果</span></div>
+      <div class="graph-cap" id="rel-cap"></div>
+      <div style="display:flex;align-items:center;gap:12px;margin:8px 0">
+        <span style="font-size:.82rem;color:var(--slate);white-space:nowrap">显示至</span>
+        <input id="rel-slider" type="range" min="${REL.nodes.reduce((a,n)=>Math.min(a,n.year),9999)}"
+          max="${REL.nodes.reduce((a,n)=>Math.max(a,n.year),0)}"
+          value="${REL.nodes.reduce((a,n)=>Math.max(a,n.year),0)}"
+          style="flex:1;accent-color:var(--brand)">
+        <span id="rel-year" style="font-weight:700;color:var(--brand);min-width:52px"></span>
+        <button id="rel-back" class="btn-ghost" style="display:none;font-size:.8rem">← 返回全图</button>
+      </div>
+      <div style="display:flex;gap:12px;align-items:stretch">
+        <div id="rel-net" style="flex:1;height:560px;border:1px solid var(--line,#e5e7eb);border-radius:8px;background:#fafafa"></div>
+        <div id="rel-panel" style="width:320px;flex:0 0 320px;overflow:auto;max-height:560px"></div>
+      </div>`;
+    relPaint(true);
+    box.querySelector("#rel-slider").oninput = () => relPaint(false);
+    box.querySelector("#rel-back").onclick = () => { relFocus(null); };
+  }).catch(e => {
+    box.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+  });
+}
+function relPaint(rebuild) {
+  const box = $("#tab-graph");
+  const Y = +box.querySelector("#rel-slider").value;
+  box.querySelector("#rel-year").textContent = Y + "年";
+  const shownNodes = REL.nodes.filter(n => n.year <= Y);
+  const shownIds = new Set(shownNodes.map(n => n.id));
+  const shownEdges = REL.edges.filter(e => shownIds.has(e.src) && shownIds.has(e.dst));
+  // ---- 时间分层布局 ----
+  // 年份→level（老论文在上、新论文在下）：引用边 src(晚)→dst(早) 天然
+  // 自上而下，与时间轴视图方向一致。跨度大时相邻年份合并成一档，
+  // 防止层距小于节点高度导致重叠。
+  const yMinG = REL.nodes.reduce((a, n) => Math.min(a, n.year == null ? 9999 : n.year), 9999);
+  const yMaxG = REL.nodes.reduce((a, n) => Math.max(a, n.year == null ? 0 : n.year), 0);
+  const spanG = Math.max(1, yMaxG - yMinG);
+  // ---- 坐标系散点布局 ----
+  // x = 时间（老左新右），y = 被引数（对数刻度，越上越高被引）。
+  // 节点固定坐标、不可拖动；坐标轴在 afterDrawing 里随视图缩放绘制。
+  // 被引跨度巨大（几十→十几万），线性映射会挤成一团，故用 log10。
+  // 世界尺度1500×780+小节点：相邻年份横向间距≈23.8单位，节点互不重叠。
+  const xOf = yr => -750 + (((yr == null ? yMinG : yr) - yMinG) / spanG) * 1500;
+  const yOf = c => 380 - (Math.log10((c || 0) + 1) / 5.5) * 760;
+  // 同年且被引相近的节点纵向错开，防止坐标完全重叠点不到
+  const yrTot = {}, yrSeq = {};
+  REL.nodes.forEach(n => {
+    const k = n.year == null ? "?" : n.year;
+    yrTot[k] = (yrTot[k] || 0) + 1;
+  });
+  const dupOff = n => {
+    const k = n.year == null ? "?" : n.year;
+    const i = yrSeq[k] || 0;
+    yrSeq[k] = i + 1;
+    return yrTot[k] > 1 ? (i - (yrTot[k] - 1) / 2) * 34 : 0;
+  };
+  // 图例/统计
+  const s = REL.stats || {};
+  box.querySelector("#rel-cap").innerHTML =
+    (REL.degraded ? '⚠️ <b>降级模式：仅引用骨架</b>（语义判定失败率过高） | ' : '') +
+    (REL.nodes.some(n => n.ext) ? '<span style="color:#8f6ede;font-weight:700">◆=外部经典（节点标签为C编号，同时间轴里程碑；悬停看全名）</span> | ' : '') +
+    `边配色: ` + Object.entries(REL_COLORS).map(([k, c]) =>
+      `<span style="color:${c};font-weight:700">${k==="矛盾"?"⚡矛盾":k}</span>`).join(" ") +
+    ` | <span style="color:#9ca3af">灰=纯引用</span> | 虚线=待核验` +
+    ` | 判定 ${s.judged||0}/${s.pairs||0} · 待核验 ${s.pending||0} · ⚡并入 ${s.conflict_merged||0}`;
+  const nodes = new vis.DataSet(shownNodes.map(n => {
+    const o = {
+      id: n.id,
+      // 坐标系散点：x=时间、y=被引(对数)，固定坐标不可拖
+      x: xOf(n.year),
+      y: yOf(n.cited_by) + dupOff(n),
+      // 外部经典只显示C编号（对应时间轴里程碑，悬停看全名）；
+      // 检索集论文保留标题——节点小而清晰、编号可点
+      label: n.ext ? (n.cid || "◆") :
+        (n.cid ? n.cid + " " : "") + n.title.slice(0, 18) +
+        (n.title.length > 18 ? "…" : ""),
+      title: `《${n.title}》 (${n.year}年, 被引${n.cited_by}${n.ext ? ", 外部经典" : ""})\n点击节点查看前因/后果`,
+      shape: n.ext ? "diamond" : "dot",
+      size: n.ext ? 9 : 7,
+      color: n.ext ? {background: "#f3e8ff", border: "#8f6ede"}
+                   : {background: "#e8f0fe", border: "var(--brand,#5b4fc4)"},
+      font: {size: 11},
+    };
+    return o;
+  }));
+  const edges = new vis.DataSet(shownEdges.map((e, i) => {
+    const sem = e.kind === "conflict" || e.kind === "semantic";
+    const c = e.kind === "conflict" ? REL_COLORS.矛盾
+            : e.relation ? (REL_COLORS[e.relation] || "#9ca3af") : "#c4c9d4";
+    return {
+      id: "e" + i, from: e.src, to: e.dst,
+      arrows: {to: {enabled: true, scaleFactor: .6}},
+      color: {color: c, highlight: c, hover: c, opacity: sem ? .9 : .5},
+      width: sem ? 2.4 : 1,
+      dashes: e.pending || e.kind === "conflict",
+      title: (e.relation ? `【${e.relation}】` : "引用") +
+        (e.explanation ? " " + e.explanation : "") +
+        (e.pending ? "（待核验）" : ""),
+    };
+  }));
+  if (rebuild || !relNetwork) {
+    if (relNetwork) relNetwork.destroy();
+    relNetwork = new vis.Network(box.querySelector("#rel-net"),
+      {nodes, edges},
+      {interaction: {hoverEdges: true, tooltipDelay: 120, dragNodes: false},
+       physics: {enabled: false},
+       edges: {smooth: false}});
+    // 坐标轴（世界坐标绘制，随视图缩放平移）
+    relNetwork.on("afterDrawing", ctx =>
+      drawRelAxes(ctx, xOf, yOf, yMinG, yMaxG));
+    relNetwork.on("click", p => { if (p.nodes.length) relFocus(p.nodes[0]); });
+  } else {
+    relNetwork.setData({nodes, edges});
+    relNetwork.fit();   // 过滤后重新适配视图
+  }
+}
+let relNetwork = null;
+function relFocus(id) {
+  const panel = $("#rel-panel");
+  const back = $("#rel-back");
+  if (!id) {
+    back.style.display = "none";
+    panel.innerHTML = '<div class="empty" style="font-size:.8rem">点击任意论文节点，<br>遍历它的「前因」（建立在谁之上）与「后果」（影响了谁）</div>';
+    return;
+  }
+  const n = REL.nodes.find(x => x.id === id);
+  back.style.display = "";
+  const row = (other, rel, exp, color) => `
+    <div style="border-left:3px solid ${color};padding:3px 8px;margin:6px 0;font-size:.78rem;line-height:1.4">
+      <b style="color:${color}">${rel || "引用"}</b> 《${esc(other.title)}》(${other.year})
+      ${exp ? `<div style="color:var(--slate)">${esc(exp)}</div>` : ""}</div>`;
+  const causes = REL.edges.filter(e => e.src === id && e.kind !== "conflict")
+    .map(e => { const o = REL.nodes.find(x => x.id === e.dst); return o ? row(o, e.relation, e.explanation, e.relation ? REL_COLORS[e.relation] : "#9ca3af") : ""; }).join("");
+  const effects = REL.edges.filter(e => e.dst === id && e.kind !== "conflict")
+    .map(e => { const o = REL.nodes.find(x => x.id === e.src); return o ? row(o, e.relation, e.explanation, e.relation ? REL_COLORS[e.relation] : "#9ca3af") : ""; }).join("");
+  const conflicts = REL.edges.filter(e => e.kind === "conflict" && (e.src === id || e.dst === id))
+    .map(e => { const o = REL.nodes.find(x => x.id === (e.src === id ? e.dst : e.src)); return o ? row(o, "⚡矛盾", e.explanation, REL_COLORS.矛盾) : ""; }).join("");
+  panel.innerHTML = `
+    <div style="font-weight:700;font-size:.9rem;line-height:1.3;margin-bottom:2px">${esc(n.title)}</div>
+    <div style="font-size:.75rem;color:var(--slate);margin-bottom:8px">${n.year}年 · 被引${n.cited_by}${n.cid ? " · " + n.cid : ""}${n.ext ? " · <span style='color:#8f6ede'>◆外部经典</span>" : ""}</div>
+    <div style="font-weight:700;font-size:.82rem;color:#3fa796">▲ 前因（建立在谁之上）</div>
+    ${causes || '<div style="font-size:.75rem;color:var(--slate)">（图谱内暂无）</div>'}
+    <div style="font-weight:700;font-size:.82rem;color:#5b8def;margin-top:8px">▼ 后果（谁站在它肩上）</div>
+    ${effects || '<div style="font-size:.75rem;color:var(--slate)">（图谱内暂无）</div>'}
+    ${conflicts ? `<div style="font-weight:700;font-size:.82rem;color:#d96a6a;margin-top:8px">⚡ 矛盾张力</div>${conflicts}` : ""}`;
+  if (relNetwork) relNetwork.selectNodes([id]);
+}
+/* ---- 标签: 时间轴（P1-1阶段1）---- */
+let TL = null;   // 时间轴数据缓存
+function renderTimeline() {
+  const box = $("#tab-timeline");
+  if (!CUR || !CUR.tid) { box.innerHTML = '<div class="empty">请先选择任务</div>'; return; }
+  box.innerHTML = '<div class="empty">时间轴加载中…</div>';
+  api(`/api/tasks/${CUR.tid}/timeline`).then(d => {
+    TL = d;
+    tlPaint();
+  }).catch(e => {
+    box.innerHTML = `<div class="empty">时间轴未生成（运行一次流水线后自动产出）<br><span style="font-size:.8rem;color:var(--slate)">${esc(e.message)}</span></div>`;
+  });
+}
+function tlPaint() {
+  const box = $("#tab-timeline");
+  if (!TL || !TL.milestones || !TL.milestones.length) {
+    box.innerHTML = '<div class="empty">时间轴数据为空</div>';
+    return;
+  }
+  const yMin = TL.year_min, yMax = TL.year_max;
+  const slider = box.querySelector("#tl-slider");
+  const yCur = slider ? +slider.value : yMax;
+  const ERA_COLORS = ["#5b8def", "#8f6ede", "#3fa796", "#e0a13f", "#d96a6a"];
+  const eraColor = i => ERA_COLORS[i % ERA_COLORS.length];
+  const span = Math.max(1, yMax - yMin + 1);
+
+  // 时代段色带（宽度按年份跨度比例）
+  const bands = TL.eras.map((e, i) => {
+    const w = Math.max(6, ((e.end - e.start + 1) / span) * 100);
+    const reached = e.end <= yCur;
+    const partial = e.start <= yCur && e.end > yCur;
+    return `<div style="flex:0 0 ${w}%;background:${eraColor(i)};opacity:${reached ? .92 : partial ? .5 : .18};
+      color:#fff;padding:6px 8px;border-radius:6px 6px 0 0;font-size:.78rem;text-align:center;overflow:hidden">
+      <div style="font-weight:700;white-space:nowrap">${esc(e.label || "时段")}</div>
+      <div style="opacity:.85">${e.start}–${e.end}</div></div>`;
+  }).join("");
+
+  // 里程碑卡片（年份 ≤ 滑块值）
+  const ms = TL.milestones.filter(m => m.year <= yCur);
+  const byId = {}; TL.milestones.forEach(m => byId[m.id] = m);
+  const cards = ms.map(m => {
+    const citedLater = TL.edges.filter(e => e.dst === m.id).length;
+    return `<div class="card" style="min-width:210px;flex:1 1 210px">
+      <div style="display:flex;gap:6px;align-items:center;margin-bottom:4px">
+        <span style="background:var(--brand);color:#fff;border-radius:6px;padding:1px 7px;font-size:.72rem;font-weight:700">${m.cid}</span>
+        <span style="font-weight:700;color:var(--brand)">${m.year}</span>
+        ${m.ext ? '<span style="background:#8f6ede;color:#fff;border-radius:6px;padding:1px 7px;font-size:.72rem">◆外部经典</span>' : ""}
+      </div>
+      <div style="font-weight:600;line-height:1.35;margin-bottom:6px">${esc(m.title)}</div>
+      <div style="font-size:.75rem;color:var(--slate);margin-bottom:6px">
+        🔥被引 ${m.cited_by} · 🕸检索集内被引 ${m.in_degree}</div>
+      ${m.abstract ? `<details><summary style="cursor:pointer;font-size:.75rem;color:var(--brand)">摘要</summary>
+        <div style="font-size:.76rem;color:var(--slate);line-height:1.5;margin-top:4px">${esc(m.abstract)}…</div></details>` : ""}
+    </div>`;
+  }).join("");
+
+  // 编年史面板（已到达的时代段展示叙事）
+  const chron = TL.eras.map((e, i) => {
+    if (e.start > yCur) return "";
+    const msIn = (e.milestones || []).map(cid =>
+      TL.milestones.find(m => m.cid === cid)).filter(Boolean);
+    const dim = e.end > yCur ? ' style="opacity:.6"' : "";
+    return `<div${dim} class="card" style="margin-bottom:10px;border-left:4px solid ${eraColor(i)}">
+      <div style="font-weight:700;color:${eraColor(i)};margin-bottom:4px">
+        ${esc(e.label || "时段")}（${e.start}–${e.end}）</div>
+      <div class="md" style="font-size:.84rem;line-height:1.65">${
+        e.chronicle ? marked.parse(e.chronicle) : '<span style="color:var(--slate)">（该时段暂无叙事）</span>'
+      }</div>
+      ${msIn.length ? `<div style="font-size:.72rem;color:var(--slate);margin-top:4px">涉及: ${msIn.map(m => m.cid).join(" ")}</div>` : ""}
+    </div>`;
+  }).join("");
+
+  // ---- 重要论文指针轴 ----
+  // 按时间顺序把全部里程碑钉在一条水平轨道上: 外部经典=灰色细刻度，
+  // 检索集论文=品牌色圆点+加粗标题标签——一眼看出自己的检索内容
+  // 落在领域时间轴的什么位置；点击任意指针弹出论文信息卡（不动滑块）
+  const posOf = y => ((y - yMin) / span) * 100;
+  const byYr = {};
+  TL.milestones.forEach(m => { (byYr[m.year] = byYr[m.year] || []).push(m); });
+  const pins = [];
+  Object.keys(byYr).map(Number).sort((a, b) => a - b).forEach(y => {
+    const arr = byYr[y];
+    arr.forEach((m, i) => {
+      // 同年多篇左右错开（±1.1%/篇），标签上下交错防重叠
+      const off = arr.length > 1 ? (i - (arr.length - 1) / 2) * 2.2 : 0;
+      pins.push({m, left: Math.min(99.2, Math.max(0.8, posOf(y) + off)),
+                 row: i % 2});
+    });
+  });
+  window._tlPins = pins;   // tlPinClick(idx) 全局访问
+  const pinHtml = pins.map(({m, left, row}, idx) => {
+    const tip = `${m.cid} ${m.year}年 《${m.title}》 被引${m.cited_by}`;
+    const click = `onclick="tlPinClick(${idx})"`;
+    if (m.ext) return `<span title="${esc(tip)}" ${click} onmouseover="this.style.background='#8f6ede'" onmouseout="this.style.background='#c4c9d4'" style="position:absolute;left:${left}%;top:10px;width:3px;height:13px;background:#c4c9d4;cursor:pointer"></span>`;
+    const labelLeft = Math.min(92, Math.max(8, left));
+    return `<span title="${esc(tip)}" ${click} style="position:absolute;left:${left}%;top:7px;transform:translateX(-50%);width:12px;height:12px;border-radius:50%;background:var(--brand-grad);border:2px solid #fff;box-shadow:0 0 0 2.5px rgba(79,70,229,.30);cursor:pointer"></span>` +
+      `<span title="${esc(tip)}" ${click} style="position:absolute;left:${labelLeft}%;top:${row ? 40 : 24}px;transform:translateX(-50%);display:inline-block;max-width:118px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.68rem;font-weight:700;color:var(--brand);cursor:pointer">${esc(m.title.slice(0, 16))}</span>`;
+  }).join("");
+
+  box.innerHTML = `
+    <div class="graph-head">🕐 研究时间轴 —— 这个领域怎么走到今天</div>
+    <div class="graph-cap">里程碑评分 = 被引数 + 检索集内被引×2；<span style="color:#8f6ede">◆=检索集论文引用的外部奠基经典</span>；编年史由AI按材料撰写（引用编号可回溯真实论文）</div>
+    <div style="display:flex;margin-bottom:4px">${bands}<div style="flex:1"></div></div>
+    <div style="position:relative;height:58px;margin:0 0 2px;background:linear-gradient(#e2e7f2,#e2e7f2) center/100% 2px no-repeat">${pinHtml}
+      <div id="tl-pin-card" style="display:none;position:absolute;top:0;transform:translateX(-50%);z-index:20;background:#fff;border:1px solid var(--brand);border-radius:10px;box-shadow:var(--shadow-lg);padding:9px 12px;max-width:300px;font-size:.76rem;line-height:1.55;text-align:left"></div>
+    </div>
+    <div style="font-size:.72rem;color:var(--slate);margin:0 0 12px 2px">
+      <span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--brand-grad);vertical-align:-1px"></span>
+      <b style="color:var(--brand)">加粗圆点 = 你检索到的论文</b> ·
+      <span style="display:inline-block;width:3px;height:11px;background:#c4c9d4;vertical-align:-2px;margin-left:4px"></span> 灰色刻度 = 领域奠基经典 · 点击任意指针查看论文详情
+    </div>
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px">
+      <span style="font-size:.82rem;color:var(--slate);white-space:nowrap">图谱生长至</span>
+      <input id="tl-slider" type="range" min="${yMin}" max="${yMax}" value="${yCur}"
+        style="flex:1;accent-color:var(--brand)">
+      <span id="tl-year" style="font-weight:700;color:var(--brand);min-width:52px">${yCur}年</span>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:16px">${cards || '<div class="empty">拖动滑块让时间轴生长</div>'}</div>
+    <div style="font-weight:700;margin-bottom:8px">📜 编年史</div>
+    ${chron || '<div class="empty">拖动滑块查看时代叙事</div>'}`;
+  const s = box.querySelector("#tl-slider");
+  if (s) s.oninput = () => {
+    box.querySelector("#tl-year").textContent = s.value + "年";
+    tlPaint();
+  };
+}
+/* 指针点击 → 论文信息卡（不改滑块；再点同一指针或×关闭） */
+function tlPinClick(idx) {
+  const card = document.getElementById("tl-pin-card");
+  const p = (window._tlPins || [])[idx];
+  if (!card || !p) return;
+  if (card.dataset.idx === String(idx) && card.style.display !== "none") {
+    card.style.display = "none";
+    card.dataset.idx = "";
+    return;
+  }
+  const m = p.m;
+  card.dataset.idx = String(idx);
+  card.style.left = Math.min(88, Math.max(12, p.left)) + "%";
+  card.innerHTML = `
+    <span onclick="this.parentNode.style.display='none';this.parentNode.dataset.idx=''"
+      style="float:right;cursor:pointer;color:var(--muted);font-weight:700;padding:0 2px">×</span>
+    <div style="display:flex;gap:5px;align-items:center;margin-bottom:3px;flex-wrap:wrap;padding-right:14px">
+      <span style="background:${m.ext ? "#8f6ede" : "var(--brand)"};color:#fff;border-radius:6px;padding:1px 7px;font-size:.7rem;font-weight:700">${m.cid}</span>
+      <span style="font-weight:700;color:var(--brand)">${m.year}</span>
+      ${m.ext ? '<span style="background:#f3e8ff;color:#8f6ede;border-radius:6px;padding:1px 7px;font-size:.7rem">◆外部经典</span>'
+              : '<span style="background:var(--brand-lt);color:var(--brand);border-radius:6px;padding:1px 7px;font-size:.7rem">检索集论文</span>'}
+      <span style="font-size:.7rem;color:var(--slate)">🔥被引 ${m.cited_by} · 🕸检索集内被引 ${m.in_degree}</span>
+    </div>
+    <div style="font-weight:700;font-size:.8rem;line-height:1.4;margin-bottom:3px">${esc(m.title)}</div>
+    ${m.abstract ? `<div style="color:var(--slate);font-size:.72rem;line-height:1.5">${esc(m.abstract.slice(0, 140))}${m.abstract.length > 140 ? "…" : ""}</div>` : ""}`;
+  card.style.display = "block";
+}
+/* 引用图谱坐标系坐标轴（vis世界坐标绘制，随缩放平移）
+   x轴=时间（底部），y轴=被引数对数刻度（左侧） */
+function drawRelAxes(ctx, xOf, yOf, yMinG, yMaxG) {
+  ctx.strokeStyle = "#cbd5e1";
+  ctx.fillStyle = "#8b95a7";
+  ctx.lineWidth = 1.5;
+  ctx.font = "15px sans-serif";
+  // x轴（时间：左老右新）
+  ctx.beginPath();
+  ctx.moveTo(xOf(yMinG) - 26, 408);
+  ctx.lineTo(xOf(yMaxG) + 50, 408);
+  ctx.stroke();
+  ctx.textAlign = "center";
+  const xStep = (yMaxG - yMinG) > 60 ? 10 : 5;
+  for (let yr = Math.ceil(yMinG / xStep) * xStep; yr <= yMaxG; yr += xStep) {
+    const x = xOf(yr);
+    ctx.beginPath(); ctx.moveTo(x, 408); ctx.lineTo(x, 402); ctx.stroke();
+    ctx.fillText(String(yr), x, 422);
+  }
+  ctx.textAlign = "left";
+  ctx.fillText("时间（老→新）→", xOf(yMaxG) - 100, 422);
+  // y轴（被引数，对数刻度：越上越高被引）
+  ctx.beginPath();
+  ctx.moveTo(-780, yOf(100000) - 16);
+  ctx.lineTo(-780, yOf(0) + 18);
+  ctx.stroke();
+  ctx.textAlign = "right";
+  [[10, "10"], [100, "100"], [1000, "1千"], [10000, "1万"],
+   [100000, "10万"]].forEach(([c, t]) => {
+    const y = yOf(c);
+    ctx.beginPath(); ctx.moveTo(-780, y); ctx.lineTo(-774, y); ctx.stroke();
+    ctx.fillText("被引" + t, -786, y + 5);
+  });
+  ctx.fillText("被引数（对数）", -786, yOf(100000) - 22);
+}
+
 const GUIDE_MD = `## 欢迎使用本系统 —— 3分钟看懂它是做什么的
 
 > **一句话介绍**: 你输入一个研究主题，系统自动帮你检索论文、精读内容、核实每一条信息，最后产出一份「每句话都有原文出处」的文献综述。你可以把它理解为 **一支不会说谎的AI科研助理团队**。
@@ -2457,6 +2834,8 @@ document.querySelectorAll(".tabs button").forEach(b => {
     else if (tab === "assist") renderAssist();
     else if (tab === "reader") renderReader();
     else if (tab === "compare") renderCompare();
+    else if (tab === "timeline") renderTimeline();
+    else if (tab === "graph") renderGraph();
   };
 });
 
