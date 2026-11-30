@@ -44,6 +44,7 @@ BASE = config.PROJECT_ROOT
 DATA = config.DATA_DIR
 OUTPUT = config.OUTPUT_DIR
 STATIC = os.path.join(BASE, "static")
+ASSETS = os.path.join(BASE, "assets")   # vis-network等本地前端库（P1-1阶段2图谱用）
 WORKER = os.path.join(BASE, "pipeline_worker.py")
 TASKS_DIR = os.path.join(DATA, "tasks")          # 每任务快照目录
 REGISTRY = os.path.join(DATA, "tasks.json")      # 任务注册表
@@ -68,6 +69,8 @@ _SNAPSHOT_FILES = [
     ("survey_summary.md", os.path.join(OUTPUT, "survey_summary.md")),
     ("blindspots.md", os.path.join(OUTPUT, "blindspots.md")),
     ("coverage_check.json", os.path.join(OUTPUT, "coverage_check.json")),
+    ("timeline.json", os.path.join(DATA, "timeline.json")),
+    ("relations.json", os.path.join(DATA, "relations.json")),
     ("benchmark.json", os.path.join(DATA, "benchmark",
                                     "benchmark_report.json")),
 ]
@@ -512,7 +515,8 @@ async def api_result(tid: str, request: Request):
              "evidence": "evidence_index.json", "plan": "plan.json",
              "meta": "meta.json", "glossary": "glossary.json",
              "survey_md": "survey_summary.md", "benchmark": "benchmark.json",
-             "blindspots": "blindspots.md", "coverage": "coverage_check.json"}
+             "blindspots": "blindspots.md", "coverage": "coverage_check.json",
+             "timeline": "timeline.json", "relations": "relations.json"}
     for key, name in files.items():
         p = os.path.join(d, name)
         if not os.path.exists(p):
@@ -673,6 +677,40 @@ async def api_graph(tid: str, request: Request):
     if not os.path.exists(p):
         raise HTTPException(404, "该任务没有引用图谱")
     return FileResponse(p, media_type="text/html")
+
+
+@app.get("/api/tasks/{tid}/timeline")
+async def api_timeline(tid: str, request: Request):
+    """P1-1阶段1: 研究时间轴JSON。
+
+    完成任务读快照（历史可查回）；运行中任务直读共享文件（实时预览）；
+    其他情况（旧任务/失败任务）不兜底共享文件——防止张冠李戴。
+    """
+    _check_auth(request)
+    snap = os.path.join(_task_dir(tid), "timeline.json")
+    if os.path.exists(snap):
+        return FileResponse(snap, media_type="application/json")
+    t = _find(_load_tasks(), tid)
+    if t and t.get("state") == "running" and os.path.exists(
+            os.path.join(DATA, "timeline.json")):
+        return FileResponse(os.path.join(DATA, "timeline.json"),
+                            media_type="application/json")
+    raise HTTPException(404, "该任务没有时间轴数据")
+
+
+@app.get("/api/tasks/{tid}/relations")
+async def api_relations(tid: str, request: Request):
+    """P1-1阶段2: 语义关系边JSON（快照优先，运行中实时预览）。"""
+    _check_auth(request)
+    snap = os.path.join(_task_dir(tid), "relations.json")
+    if os.path.exists(snap):
+        return FileResponse(snap, media_type="application/json")
+    t = _find(_load_tasks(), tid)
+    if t and t.get("state") == "running" and os.path.exists(
+            os.path.join(DATA, "relations.json")):
+        return FileResponse(os.path.join(DATA, "relations.json"),
+                            media_type="application/json")
+    raise HTTPException(404, "该任务没有语义关系数据")
 
 
 @app.get("/api/pdf/{arxiv_id}")
@@ -1305,6 +1343,7 @@ async def index_no_cache():
                         headers={"Cache-Control": "no-cache"})
 
 
+app.mount("/assets", StaticFiles(directory=ASSETS), name="assets")
 app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
 
 if __name__ == "__main__":
