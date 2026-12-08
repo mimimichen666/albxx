@@ -198,8 +198,16 @@ def _inline_vis_assets(html_path: str) -> None:
     if not (os.path.exists(js_path) and os.path.exists(css_path)):
         print("[综合Agent] assets/缺vis资源，图谱保持CDN引用")
         return
-    with open(html_path, encoding="utf-8") as f:
-        html = f.read()
+    try:
+        with open(html_path, encoding="utf-8") as f:
+            html = f.read()
+    except UnicodeDecodeError:
+        # pyvis 0.3.2 write_html 用 open(name, "w+") 不带 encoding——
+        # Windows 上按本地编码(GBK)写盘，标题含中文(如"引用图谱")时
+        # 文件是 GBK 字节，按 utf-8 读回直接 UnicodeDecodeError。
+        # 按 GBK 读回后下方统一重写为 utf-8，顺带修复浏览器乱码。
+        with open(html_path, encoding="gbk") as f:
+            html = f.read()
     with open(js_path, encoding="utf-8") as f:
         js = f.read()
     with open(css_path, encoding="utf-8") as f:
