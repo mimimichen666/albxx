@@ -144,8 +144,8 @@ pinned: false
 | no_alignment | 程序引用对齐 | 伪造引用误放行 33.6% → **59.7%** |
 | no_numeric | 数值程序校验 | 与full一致（评测集为全文evidence；摘录级场景生效） |
 
-评测产物在 `benchmarks/eval_results/`；可视化面板
-`streamlit run benchmark_page.py --server.port 8502`。
+评测产物在 `benchmarks/eval_results/`
+（逐条结果、四模式消融、Bootstrap CI 报告，均为 JSON/MD 可直接查看）。
 
 ## 六、快速开始
 
@@ -186,7 +186,6 @@ python -m uvicorn server:app --host 0.0.0.0 --port 7860
 | [budget.py](budget.py) | 68 | 全局时间预算。超预算抛BudgetExceededError——防限流退避叠加导致worker病态长跑 |
 | [exporter.py](exporter.py) | 610 | Word(.docx)/LaTeX导出（综述报告+表格） |
 | benchmark.py | 286 | **正式基准评测**。四模式消融(full/no_semantic/no_alignment/no_numeric) + 2000次bootstrap CI + abstained协议口径处理 |
-| benchmark_page.py | 153 | 评测可视化面板（Streamlit，端口8502） |
 | layout_eval.py | 191 | 版面解析定向评测（双栏/公式段落识别质量） |
 
 ### agents/ — 13个Agent（每个对应流水线一个阶段）
@@ -235,7 +234,6 @@ python -m uvicorn server:app --host 0.0.0.0 --port 7860
 | [requirements.txt](requirements.txt) | 依赖清单 |
 | [Dockerfile](Dockerfile) | HuggingFace Space部署（启动命令即uvicorn 7860） |
 | [LOCAL_DEPLOY.md](LOCAL_DEPLOY.md) | 本地/Docker部署指南 |
-| .streamlit/config.toml | Streamlit主题配置（评测面板用） |
 | sync.bat / sync.ps1 | 组员一键同步工具（提交+拉取+推送） |
 | .gitignore | 运行时目录(data/output/papers/evidence)与本地调试文件不入库 |
 
