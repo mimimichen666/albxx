@@ -58,7 +58,6 @@ docker run -d -p 7860:7860 --env-file .env litagent
 ## 使用入口
 
 - 主界面：`http://127.0.0.1:7860`（由 `server.py` + `static/index.html` 提供，13个标签页全功能）
-- 评测面板（可选）：`streamlit run benchmark_page.py --server.port 8502`
 - 任务数据落在 `data/`，产物落在 `output/`，均为本地持久化
 
 ## 常见问题
